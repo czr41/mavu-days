@@ -14,7 +14,7 @@ import {
 } from '@prisma/client';
 import type { Prisma } from '@mavu/db';
 import { getMembership, requireUser } from '../lib/org-access.js';
-import { confirmPendingBooking, refreshCompoundAvailabilityBlocksForOrg, upsertConfirmedBooking } from '../services/booking-flow.js';
+import { confirmPendingBooking, refreshCompoundAvailabilityBlocksForOrg, releasePendingWebsiteHold, upsertConfirmedBooking } from '../services/booking-flow.js';
 import { syncInboundIcals } from '../services/ical-sync.js';
 import { getSiteAnalyticsSummary, listRecentSiteVisits } from '../services/site-analytics.js';
 import { validateOffersForBookingUnit } from '../services/booking-offers.js';
@@ -802,6 +802,19 @@ export function registerOrganizationRoutes(app: FastifyInstance) {
     const row = await confirmPendingBooking(app.prisma, app.notify, bookingId, (req.params as { orgSlug: string }).orgSlug);
     if (!row) return reply.status(404).send({ error: 'Pending booking not found' });
     return reply.send({ booking: row });
+  });
+
+  app.post('/orgs/:orgSlug/bookings/:bookingId/release-hold', async (req, reply) => {
+    const m = await membershipForRoles(app, req, reply, opsRoles);
+    if (!m) return;
+    const { bookingId } = req.params as { bookingId: string };
+    const released = await releasePendingWebsiteHold(app.prisma, bookingId, m.organizationId);
+    if (!released) {
+      return reply.status(409).send({
+        error: 'This request is not a pending website hold. Refresh Bookings to see its current status.',
+      });
+    }
+    return reply.send({ released: true });
   });
 
   app.patch('/orgs/:orgSlug/bookings/:bookingId', async (req, reply) => {

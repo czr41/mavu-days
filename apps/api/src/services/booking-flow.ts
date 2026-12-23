@@ -224,6 +224,20 @@ async function notifyCaretakersBooking(
   });
 }
 
+/** Release the hold but retain the historical request. */
+export async function releasePendingWebsiteHold(prisma: PrismaClient, bookingId: string, organizationId: string) {
+  return prisma.$transaction(async (tx) => {
+    const changed = await tx.booking.updateMany({
+      where: { id: bookingId, organizationId, source: BookingSource.DIRECT_WEB, status: BookingStatus.PENDING },
+      data: { status: BookingStatus.CANCELLED },
+    });
+    if (changed.count !== 1) return false;
+    // This includes mirrored blocks but leaves unrelated holds intact.
+    await tx.availabilityBlock.deleteMany({ where: { bookingId, organizationId } });
+    return true;
+  });
+}
+
 export async function confirmPendingBooking(
   prisma: PrismaClient,
   notify: NotificationPublisher,
@@ -235,11 +249,12 @@ export async function confirmPendingBooking(
   });
   if (!booking) return null;
 
-  await prisma.$transaction(async (tx) => {
-    await tx.booking.update({
-      where: { id: bookingId },
+  const confirmed = await prisma.$transaction(async (tx) => {
+    const changed = await tx.booking.updateMany({
+      where: { id: bookingId, organizationId: booking.organizationId, status: BookingStatus.PENDING },
       data: { status: BookingStatus.CONFIRMED },
     });
+    if (changed.count !== 1) return false;
 
     await upsertBookingAvailabilityBlocks(
       tx,
@@ -249,7 +264,9 @@ export async function confirmPendingBooking(
       booking.checkInUtc,
       booking.checkOutUtc,
     );
+    return true;
   });
+  if (!confirmed) return null;
 
   await notifyCaretakersBooking(prisma, notify, booking.organizationId, bookingId);
 
@@ -276,8 +293,18 @@ export async function refreshCompoundAvailabilityBlocksForOrg(
       checkOutUtc: true,
     },
   });
+  let refreshed = 0;
   for (const b of bookings) {
-    await prisma.$transaction(async (tx) => {
+    const applied = await prisma.$transaction(async (tx) => {
+      // Recheck under the same row lock used by release and confirm.
+      const [current] = await tx.$queryRaw<Array<{ status: BookingStatus }>>`
+        SELECT status FROM "Booking"
+        WHERE id = ${b.id} AND "organizationId" = ${organizationId}
+        FOR UPDATE
+      `;
+      if (current?.status !== BookingStatus.PENDING && current?.status !== BookingStatus.CONFIRMED) {
+        return false;
+      }
       await upsertBookingAvailabilityBlocks(
         tx,
         b.id,
@@ -286,7 +313,9 @@ export async function refreshCompoundAvailabilityBlocksForOrg(
         b.checkInUtc,
         b.checkOutUtc,
       );
+      return true;
     });
+    if (applied) refreshed++;
   }
-  return bookings.length;
+  return refreshed;
 }

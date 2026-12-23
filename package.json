@@ -7,7 +7,7 @@
     "build": "npm run build -w @mavu/api && npm run build -w @mavu/web",
     "lint": "npm run lint -w @mavu/api && npm run lint -w @mavu/web",
     "typecheck": "npm run typecheck -w @mavu/api && npm run typecheck -w @mavu/web",
-    "test": "npm run test -w @mavu/channels-ical",
+    "test": "npm run test -w @mavu/channels-ical && npm run test -w @mavu/api",
     "db:regenerate": "npm run generate -w @mavu/db",
     "build:api": "npm run build -w @mavu/api",
     "db:migrate": "npm run migrate:dev -w @mavu/db",
