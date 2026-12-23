@@ -89,6 +89,8 @@ jobs:
           host: ${{ secrets.API_DEPLOY_HOST }}
           username: ${{ secrets.API_DEPLOY_USER }}
           key: ${{ secrets.API_DEPLOY_SSH_KEY }}
+          # Installation on the VM alone can exceed eight minutes.
+          command_timeout: 25m
           envs: DEPLOY_PATH,SYSTEMD_UNIT,GOOGLE_PLACES_API_KEY,OUTSCRAPER_API_KEY
           script: |
             set -euo pipefail
