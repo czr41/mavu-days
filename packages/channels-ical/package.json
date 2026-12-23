@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@mavu/contracts": "*",
-    "node-ical": "^0.20.1"
+    "node-ical": "0.21.0"
   },
   "devDependencies": {
     "typescript": "^5.7.3",
