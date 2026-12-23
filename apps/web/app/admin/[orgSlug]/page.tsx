@@ -1331,7 +1331,9 @@ export default function OrgAdminPage() {
       const j = await res.json().catch(() => ({})) as Record<string, unknown>;
       if (!res.ok) {
         let errMsg: string;
-        if (typeof j.error === 'string') {
+        if (res.status === 409 && j.conflict === true) {
+          errMsg = 'These dates overlap an existing booking or hold. Check Bookings for this unit and Full Farm.';
+        } else if (typeof j.error === 'string') {
           errMsg = j.error;
         } else if (j.error != null && typeof j.error === 'object') {
           errMsg = toToastMessage(j.error);
@@ -1833,7 +1835,7 @@ export default function OrgAdminPage() {
                   <td>{fmtDate(b.checkOutUtc)}</td>
                   <td><span className="adm-badge adm-badge-gray">{b.rentableUnit?.name ?? '—'}</span></td>
                   <td><StatusBadge s={b.status}/></td>
-                  <td>{b.status==='PENDING' && <ConfirmBtn id={b.id} base={base} apiFetch={apiFetch} reload={async()=>{ await loadDash(); await loadBk(); }} notify={notify}/>}</td>
+                  <td>{b.status==='PENDING' && <PendingBookingActions booking={b} base={base} apiFetch={apiFetch} reload={async()=>{ await loadDash(); await loadBk(); }} notify={notify}/>}</td>
                 </tr>
               ))}
             </tbody>
@@ -2138,7 +2140,7 @@ export default function OrgAdminPage() {
                       <td>{fmtDate(b.checkOutUtc)}</td>
                       <td><span className="adm-badge adm-badge-blue">{b.source}</span></td>
                       <td><StatusBadge s={b.status}/></td>
-                      <td>{b.status==='PENDING'&&<span onClick={(e) => e.stopPropagation()}><ConfirmBtn id={b.id} base={base} apiFetch={apiFetch} reload={async()=>{await loadDash();await loadBk();}} notify={notify}/></span>}</td>
+                      <td>{b.status==='PENDING'&&<span onClick={(e) => e.stopPropagation()}><PendingBookingActions booking={b} base={base} apiFetch={apiFetch} reload={async()=>{await loadDash();await loadBk();}} notify={notify}/></span>}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -4462,6 +4464,19 @@ export default function OrgAdminPage() {
               >
                 Close
               </button>
+              {overviewBookingDetail.status === 'PENDING' && (
+                <PendingBookingActions
+                  booking={overviewBookingDetail}
+                  base={base}
+                  apiFetch={apiFetch}
+                  reload={async () => {
+                    setOverviewBookingDetail(null);
+                    await loadDash();
+                    await loadBk();
+                  }}
+                  notify={notify}
+                />
+              )}
               <button
                 type="button"
                 className="adm-btn adm-btn-yellow adm-btn-sm"
@@ -4488,18 +4503,43 @@ export default function OrgAdminPage() {
 }
 
 /* ─────────────────── Sub-components ─────────────────── */
-function ConfirmBtn({ id, base, apiFetch, reload, notify }: {
-  id: string; base: string;
+function PendingBookingActions({ booking, base, apiFetch, reload, notify }: {
+  booking: Booking; base: string;
   apiFetch: <T>(path: string, opts?: RequestInit) => Promise<T | null>;
   reload: () => Promise<void>; notify: (m: string, ok?: boolean) => void;
 }) {
   const [busy, setBusy] = useState(false);
+  const act = async (action: 'confirm' | 'release-hold') => {
+    if (action === 'release-hold') {
+      const unit = booking.rentableUnit?.name ?? 'this unit';
+      const dates = `${fmtDate(booking.checkInUtc)} to ${fmtDate(booking.checkOutUtc)}`;
+      if (!window.confirm(`Release the pending website hold for ${unit} (${dates})? The request will be marked cancelled. Other bookings and holds will stay in place.`)) return;
+    }
+    setBusy(true);
+    try {
+      const result = await apiFetch<unknown>(
+        `${base}/bookings/${encodeURIComponent(booking.id)}/${action}`,
+        { method: 'POST' },
+      );
+      if (!result) return;
+      await reload();
+      notify(action === 'confirm' ? 'Booking confirmed.' : 'Hold released. The request is marked cancelled.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
-    <button className="adm-btn adm-btn-yellow adm-btn-sm" disabled={busy} type="button" onClick={async () => {
-      setBusy(true);
-      await apiFetch(`${base}/bookings/${id}/confirm`, { method: 'POST' });
-      await reload(); notify('Booking confirmed.'); setBusy(false);
-    }}>Confirm</button>
+    <span style={{ display: 'inline-flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+      <button className="adm-btn adm-btn-yellow adm-btn-sm" disabled={busy} type="button" onClick={() => void act('confirm')}>
+        Confirm
+      </button>
+      {booking.source === 'DIRECT_WEB' && (
+        <button className="adm-btn adm-btn-ghost adm-btn-sm" disabled={busy} type="button" onClick={() => void act('release-hold')}>
+          Release Hold
+        </button>
+      )}
+    </span>
   );
 }
 
