@@ -157,6 +157,9 @@ export async function createPendingBooking(
     rentableUnitId: string;
     checkInUtc: Date;
     checkOutUtc: Date;
+    guestName: string;
+    guestEmail: string;
+    guestPhone: string;
     landingOfferIds?: string[];
   },
 ) {
@@ -180,6 +183,9 @@ export async function createPendingBooking(
         status: BookingStatus.PENDING,
         checkInUtc: params.checkInUtc,
         checkOutUtc: params.checkOutUtc,
+        guestName: params.guestName,
+        guestEmail: params.guestEmail,
+        guestPhone: params.guestPhone,
       },
     });
 
