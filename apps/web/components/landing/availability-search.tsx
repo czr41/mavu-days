@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { LandingSectionHead } from '@/components/landing/landing-section-head';
 import { RevealSection } from '@/components/landing/reveal-section';
@@ -192,6 +192,13 @@ export function AvailabilitySearch({
   const [notConfigured, setNotConfigured] = useState(false);
   /** Slug that successfully answered landing-availability (may differ from props after env fallback). */
   const [availabilityOrgSlug, setAvailabilityOrgSlug] = useState<string | null>(null);
+  const [bookingChoice, setBookingChoice] = useState<{ column: Column; checkIn: string; checkOut: string } | null>(null);
+  const [searchedDates, setSearchedDates] = useState<{ checkIn: string; checkOut: string } | null>(null);
+  const guestNameInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (bookingChoice) guestNameInput.current?.focus();
+  }, [bookingChoice]);
+
   const [bookingBusyKey, setBookingBusyKey] = useState<string | null>(null);
   const [bookingNotice, setBookingNotice] = useState<{ key: string; ok: boolean; text: string } | null>(null);
   const [calendarColumnKey, setCalendarColumnKey] = useState<string | null>(null);
@@ -206,6 +213,8 @@ export function AvailabilitySearch({
   const search = useCallback(async () => {
     setError(null);
     setColumns(null);
+    setBookingChoice(null);
+    setSearchedDates(null);
     setNotConfigured(false);
     setBookingNotice(null);
     if (!checkIn || !checkOut) {
@@ -237,6 +246,7 @@ export function AvailabilitySearch({
             return;
           }
           setColumns(data.columns ?? []);
+          setSearchedDates({ checkIn, checkOut });
           setAvailabilityOrgSlug(slugTry);
           return;
         }
@@ -268,8 +278,14 @@ export function AvailabilitySearch({
   );
 
   const submitBooking = useCallback(
-    async (column: Column) => {
-      if (!column.available || !column.bookingTarget) return;
+    async (choice: NonNullable<typeof bookingChoice>, guest: { guestName: string; guestEmail: string; guestPhone: string }) => {
+      const { column } = choice;
+      if (bookingBusyKey || !column.available || !column.bookingTarget) return;
+      const digits = guest.guestPhone.replace(/\D/g, '');
+      if (!guest.guestName || !/^\+?[0-9(). -]+$/.test(guest.guestPhone) || !/^\d{7,15}$/.test(digits)) {
+        setBookingNotice({ key: column.key, ok: false, text: 'Enter your name and a valid phone or WhatsApp number.' });
+        return;
+      }
       setBookingNotice(null);
       setBookingBusyKey(column.key);
       try {
@@ -279,8 +295,9 @@ export function AvailabilitySearch({
           body: JSON.stringify({
             propertySlug: column.bookingTarget.propertySlug,
             unitSlug: column.bookingTarget.unitSlug,
-            checkInUtc: `${checkIn}T00:00:00.000Z`,
-            checkOutUtc: `${checkOut}T00:00:00.000Z`,
+            checkInUtc: `${choice.checkIn}T00:00:00.000Z`,
+            checkOutUtc: `${choice.checkOut}T00:00:00.000Z`,
+            ...guest,
           }),
         });
         const data = (await res.json()) as {
@@ -308,7 +325,9 @@ export function AvailabilitySearch({
         const thanks =
           data.mockedPayment === true
             ? `${column.title}: booking received (demo — mock payment).`
-            : `${column.title}: request sent — we'll confirm shortly.`;
+            : `${column.title}: request sent. We'll contact you to confirm. No payment was taken.`;
+        setBookingChoice(null);
+        setColumns((current) => current?.map((item) => item.key === column.key ? { ...item, available: false } : item) ?? null);
         setBookingNotice({ key: column.key, ok: true, text: thanks });
       } catch {
         setBookingNotice({
@@ -320,7 +339,7 @@ export function AvailabilitySearch({
         setBookingBusyKey(null);
       }
     },
-    [apiBase, bookingOrgSlug, checkIn, checkOut],
+    [apiBase, bookingOrgSlug, bookingBusyKey],
   );
 
   const visibleColumns = useMemo(() => {
@@ -335,6 +354,8 @@ export function AvailabilitySearch({
     return undefined;
   }, [calendarColumnKey, visibleColumns]);
 
+  // Don't submit dates different from the results the guest actually selected.
+  const datesMatchSearch = searchedDates?.checkIn === checkIn && searchedDates?.checkOut === checkOut;
   const resultsOpen = Boolean(columns && columns.length > 0);
 
   const calendarTarget =
@@ -448,6 +469,7 @@ export function AvailabilitySearch({
           {resultsOpen ? (
             <>
               <div className="md-booking-results-card">
+                {!datesMatchSearch ? <p className="md-booking-tax-foot">Dates changed. Check availability again to request a stay.</p> : null}
                 <div className="md-booking-price-table-scroll">
                   <table className="md-booking-price-table" aria-label="Stay options and guide pricing for selected dates">
                     <thead>
@@ -542,10 +564,14 @@ export function AvailabilitySearch({
                                 <button
                                   type="button"
                                   className="md-btn md-btn-primary md-btn-sm md-booking-book-btn"
-                                  disabled={bookingBusyKey === c.key}
-                                  onClick={() => void submitBooking(c)}
+                                  disabled={Boolean(bookingBusyKey) || !datesMatchSearch}
+                                  onClick={() => {
+                                    if (!searchedDates) return;
+                                    setBookingNotice(null);
+                                    setBookingChoice({ column: c, ...searchedDates });
+                                  }}
                                 >
-                                  {bookingBusyKey === c.key ? 'Booking…' : 'Book now'}
+                                  Request to book
                                 </button>
                               ) : null}
                             </td>
@@ -566,6 +592,52 @@ export function AvailabilitySearch({
                   </span>
                 </div>
               </div>
+
+              {bookingChoice && datesMatchSearch ? (
+                <form
+                  key={bookingChoice.column.key}
+                  className="md-card md-booking-contact"
+                  aria-labelledby="booking-contact-title"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const details = new FormData(event.currentTarget);
+                    void submitBooking(bookingChoice, {
+                      guestName: String(details.get('guestName') ?? '').trim(),
+                      guestEmail: String(details.get('guestEmail') ?? '').trim(),
+                      guestPhone: String(details.get('guestPhone') ?? '').trim(),
+                    });
+                  }}
+                >
+                  <h3 id="booking-contact-title">Request {bookingChoice.column.title}</h3>
+                  <p>{formatBookingDate(bookingChoice.checkIn)} to {formatBookingDate(bookingChoice.checkOut)}</p>
+                  <p>All fields are required. We’ll contact you to confirm your stay. No payment is taken here.</p>
+                  <div className="md-booking-contact-fields">
+                    <label className="md-booking-field">
+                      <span className="md-field-label">Full name</span>
+                      <input ref={guestNameInput} className="md-input" name="guestName" autoComplete="name" maxLength={120} required />
+                    </label>
+                    <label className="md-booking-field">
+                      <span className="md-field-label">Email</span>
+                      <input className="md-input" name="guestEmail" type="email" autoComplete="email" maxLength={254} required />
+                    </label>
+                    <label className="md-booking-field">
+                      <span className="md-field-label">Phone / WhatsApp</span>
+                      <input className="md-input" name="guestPhone" type="tel" autoComplete="tel" placeholder="+91" maxLength={40} required />
+                    </label>
+                  </div>
+                  <div className="md-booking-contact-actions">
+                    <button className="md-btn md-btn-primary" type="submit" disabled={Boolean(bookingBusyKey)}>
+                      {bookingBusyKey ? 'Sending…' : 'Send booking request'}
+                    </button>
+                    <button className="md-btn md-btn-secondary" type="button" disabled={Boolean(bookingBusyKey)} onClick={() => {
+                      setBookingChoice(null);
+                      setBookingNotice(null);
+                    }}>
+                      Back
+                    </button>
+                  </div>
+                </form>
+              ) : null}
 
               {calendarTarget?.bookingTarget ? (
                 <UnitAvailabilityCalendarDialog

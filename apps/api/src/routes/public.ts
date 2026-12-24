@@ -504,13 +504,25 @@ export function registerPublicRoutes(app: FastifyInstance) {
         unitSlug: z.string().min(1),
         checkInUtc: z.coerce.date(),
         checkOutUtc: z.coerce.date(),
-        guestName: z.string().optional(),
-        guestEmail: z.string().email().optional(),
-        guestPhone: z.string().optional(),
+        guestName: z.string().trim().min(1, 'Enter your full name.').max(120),
+        guestEmail: z.string().trim().email('Enter a valid email address.').max(254),
+        guestPhone: z.string().trim().max(40).refine(
+          (value) => /^\+?[0-9(). -]+$/.test(value) && /^\d{7,15}$/.test(value.replace(/\D/g, '')),
+          'Enter a valid phone or WhatsApp number.',
+        ),
         offerIds: z.array(z.string().uuid()).max(24).optional(),
       })
+      .refine((value) => value.checkOutUtc > value.checkInUtc, {
+        path: ['checkOutUtc'],
+        message: 'Check-out must be after check-in.',
+      })
       .safeParse(req.body);
-    if (!body.success) return reply.status(400).send({ error: body.error.flatten() });
+    if (!body.success) {
+      return reply.status(400).send({
+        error: 'Check the dates and enter your name, email and phone number.',
+        fieldErrors: body.error.flatten().fieldErrors,
+      });
+    }
 
     const org = await app.prisma.organization.findFirst({
       where: whereOrgSlugParam(orgSlug),
@@ -534,30 +546,23 @@ export function registerPublicRoutes(app: FastifyInstance) {
       rentableUnitId: unit.id,
       checkInUtc: body.data.checkInUtc,
       checkOutUtc: body.data.checkOutUtc,
+      guestName: body.data.guestName,
+      guestEmail: body.data.guestEmail,
+      guestPhone: body.data.guestPhone,
       landingOfferIds: offerCheck.ids,
     });
     if (!res.ok) return reply.status(409).send({ conflict: true, clash: res.clash });
 
-    await app.prisma.booking.update({
-      where: { id: res.booking.id },
-      data: {
-        guestName: body.data.guestName,
-        guestEmail: body.data.guestEmail,
-        guestPhone: body.data.guestPhone,
-      },
-    });
-
-    if (process.env.MOCK_PAYMENTS === 'true' || process.env.MOCK_PAYMENTS === '1') {
+    const mockPayment = process.env.MOCK_PAYMENTS === 'true' || process.env.MOCK_PAYMENTS === '1';
+    if (process.env.NODE_ENV !== 'production' && mockPayment) {
       const updated = await confirmPendingBooking(app.prisma, app.notify, res.booking.id, org.slug);
-      return reply.send({ booking: updated, mockedPayment: true });
+      return reply.send({ booking: updated ? { id: updated.id, status: updated.status } : null, mockedPayment: true });
     }
 
-    const full = await app.prisma.booking.findUniqueOrThrow({ where: { id: res.booking.id } });
     return reply.send({
-      booking: full,
+      booking: { id: res.booking.id, status: BookingStatus.PENDING },
       status: BookingStatus.PENDING,
-      message:
-        'Booking is pending confirmation. Flip MOCK_PAYMENTS=true for local demos, or wire a payment webhook to confirm.',
+      message: 'Request received. The host will contact you to confirm. No payment was taken.',
     });
   });
 
